@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Nature World - Waterfall, Birds & Cars</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/simplex-noise@2.4.0/simplex-noise.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; background-color: #1a1a1a; }
+        canvas { display: block; }
+        #ui-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.85);
+            color: white;
+            padding: 20px;
+            border-radius: 12px;
+            width: 280px;
+            max-height: 90vh;
+            overflow-y: auto;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            z-index: 10;
+        }
+        .control-group { margin-bottom: 12px; }
+        label { display: block; font-size: 0.7rem; margin-bottom: 4px; color: #aaa; text-transform: uppercase; letter-spacing: 0.05em; }
+        input[type="range"] { width: 100%; cursor: pointer; accent-color: #3b82f6; }
+        .instructions {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            background: rgba(0, 0, 0, 0.6);
+            color: #fff;
+            padding: 10px 15px;
+            border-radius: 8px;
+            font-size: 0.8rem;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui-panel">
+    <h2 class="text-lg font-bold mb-4 border-b border-gray-700 pb-2 flex items-center">
+        <span class="mr-2">🏔️</span> Nature World v4
+    </h2>
+
+    <div class="control-group">
+        <label>Độ cao Núi Thác</label>
+        <input type="range" id="heightScale" min="20" max="100" value="50">
+    </div>
+
+    <div class="control-group">
+        <label>Số lượng Cá</label>
+        <input type="range" id="fishCount" min="0" max="20" value="8">
+    </div>
+
+    <div class="control-group">
+        <label>Số lượng Ô tô</label>
+        <input type="range" id="carCount" min="1" max="15" value="6">
+    </div>
+
+    <div class="control-group">
+        <label>Số lượng Cây</label>
+        <input type="range" id="treeCount" min="0" max="200" value="100">
+    </div>
+
+    <div class="control-group">
+        <label>Tốc độ Mô phỏng</label>
+        <input type="range" id="moveSpeed" min="1" max="15" value="7">
+    </div>
+
+    <div class="control-group">
+        <label>Màu cỏ</label>
+        <input type="color" id="terrainColor" value="#2d4a27" class="w-full h-8 rounded border-none cursor-pointer">
+    </div>
+
+    <button id="generateBtn" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 rounded transition mt-2 shadow-lg">
+        🔄 LÀM MỚI THẾ GIỚI
+    </button>
+</div>
+
+<div class="instructions">
+    <b>Thác nước:</b> Chảy dọc theo sườn núi cao nhất<br>
+    <b>Ô tô:</b> Chạy trên đường vòng tròn<br>
+    <b>Chim:</b> Bay lượn trên bầu trời
+</div>
+
+<script>
+    let scene, camera, renderer, terrain, material, controls;
+    let simplex = new SimplexNoise();
+    
+    let trees = [], cars = [], birds = [], fish = [], waterElements = [];
+    let roadMesh, waterfallMesh, splashParticles;
+    let moveTime = 0;
+
+    const params = {
+        size: 140,
+        segments: 100,
+        heightScale: 50,
+        roughness: 0.02,
+        color: 0x2d4a27,
+        treeCount: 100,
+        carCount: 6,
+        fishCount: 8,
+        birdCount: 8,
+        moveSpeed: 0.07
+    };
+
+    function init() {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87ceeb);
+        scene.fog = new THREE.Fog(0x87ceeb, 100, 500);
+
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(160, 140, 160);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+        scene.add(ambientLight);
+
+        const sunLight = new THREE.DirectionalLight(0xffffff, 1.2);
+        sunLight.position.set(100, 150, 100);
+        sunLight.castShadow = true;
+        sunLight.shadow.mapSize.width = 2048;
+        sunLight.shadow.mapSize.height = 2048;
+        scene.add(sunLight);
+
+        buildWorld();
+        setupEventListeners();
+        animate();
+    }
+
+    // Địa hình có núi cao ở góc -50, -50
+    function getHeightAt(x, z) {
+        const distToCorner = Math.sqrt(Math.pow(x + 50, 2) + Math.pow(z + 50, 2));
+        const mountainInfluence = Math.max(0, (50 - distToCorner) * 1.5);
+        const noise = simplex.noise2D(x * params.roughness, z * params.roughness);
+        return noise * (params.heightScale * 0.4) + (mountainInfluence * (params.heightScale / 35));
+    }
+
+    function buildWorld() {
+        // Xóa các object cũ
+        if (terrain) scene.remove(terrain);
+        if (roadMesh) scene.remove(roadMesh);
+        if (waterfallMesh) scene.remove(waterfallMesh);
+        if (splashParticles) scene.remove(splashParticles);
+        [trees, cars, birds, fish, waterElements].forEach(group => {
+            group.forEach(obj => scene.remove(obj));
+        });
+        trees = []; cars = []; birds = []; fish = []; waterElements = [];
+
+        createTerrain();
+        createRoad();
+        createTrees();
+        createWaterfall();
+        createFish();
+        createCars();
+        createBirds();
+    }
+
+    function createTerrain() {
+        const geo = new THREE.PlaneGeometry(params.size, params.size, params.segments, params.segments);
+        geo.rotateX(-Math.PI / 2);
+        
+        const vertices = geo.attributes.position.array;
+        for (let i = 0; i < vertices.length; i += 3) {
+            const x = vertices[i];
+            const z = vertices[i + 2];
+            let h = getHeightAt(x, z);
+            
+            // Làm phẳng đường
+            const distToRoad = Math.abs(Math.sqrt(x*x + z*z) - (params.size * 0.35));
+            if (distToRoad < 6) h = h * 0.05 + 0.5; 
+            
+            // Hồ nước
+            const distToLake = Math.sqrt(Math.pow(x + 20, 2) + Math.pow(z + 20, 2));
+            if (distToLake < 15) h = -6;
+
+            vertices[i + 1] = h;
+        }
+        geo.computeVertexNormals();
+        material = new THREE.MeshStandardMaterial({ color: params.color, flatShading: true });
+        terrain = new THREE.Mesh(geo, material);
+        terrain.receiveShadow = true;
+        scene.add(terrain);
+    }
+
+    function createWaterfall() {
+        // Tạo dải nước chảy theo sườn núi
+        const points = [];
+        const waterfallWidth = 8;
+        const steps = 20;
+        
+        // Điểm bắt đầu từ đỉnh núi (-50, -50) đến hồ (-20, -20)
+        for(let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const x = -45 + t * 25;
+            const z = -45 + t * 25;
+            const y = getHeightAt(x, z) + 0.5;
+            points.push(new THREE.Vector3(x, y, z));
+        }
+
+        const curve = new THREE.CatmullRomCurve3(points);
+        const waterGeo = new THREE.TubeGeometry(curve, steps, 4, 8, false);
+        const waterMat = new THREE.MeshStandardMaterial({ 
+            color: 0x00aaff, 
+            transparent: true, 
+            opacity: 0.7,
+            emissive: 0x004466
+        });
+        waterfallMesh = new THREE.Mesh(waterGeo, waterMat);
+        scene.add(waterfallMesh);
+
+        // Mặt hồ
+        const lakeGeo = new THREE.CircleGeometry(16, 32);
+        const lakeMat = new THREE.MeshStandardMaterial({ color: 0x0077be, transparent: true, opacity: 0.8 });
+        const lake = new THREE.Mesh(lakeGeo, lakeMat);
+        lake.rotation.x = -Math.PI / 2;
+        lake.position.set(-20, -5, -20);
+        scene.add(lake);
+        waterElements.push(lake);
+
+        // Bọt nước
+        const pCount = 150;
+        const pGeo = new THREE.BufferGeometry();
+        const pPos = new Float32Array(pCount * 3);
+        for(let i=0; i<pCount; i++) {
+            pPos[i*3] = (Math.random()-0.5) * 12;
+            pPos[i*3+1] = Math.random() * 5;
+            pPos[i*3+2] = (Math.random()-0.5) * 12;
+        }
+        pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+        const pMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.7, transparent: true, opacity: 0.8 });
+        splashParticles = new THREE.Points(pGeo, pMat);
+        splashParticles.position.set(-20, -5, -20);
+        scene.add(splashParticles);
+    }
+
+    function createRoad() {
+        const radius = params.size * 0.35;
+        const points = [];
+        for (let i = 0; i <= 60; i++) {
+            const angle = (i / 60) * Math.PI * 2;
+            const x = Math.cos(angle) * radius;
+            const z = Math.sin(angle) * radius;
+            points.push(new THREE.Vector3(x, 0.6, z));
+        }
+        const curve = new THREE.CatmullRomCurve3(points);
+        const tubeGeo = new THREE.TubeGeometry(curve, 64, 3.2, 8, true);
+        const tubeMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+        roadMesh = new THREE.Mesh(tubeGeo, tubeMat);
+        scene.add(roadMesh);
+    }
+
+    function createCars() {
+        const carColors = [0xff0000, 0x00ff00, 0xffff00, 0xffffff, 0x333333];
+        for (let i = 0; i < params.carCount; i++) {
+            const car = new THREE.Group();
+            // Thân xe
+            const body = new THREE.Mesh(
+                new THREE.BoxGeometry(4, 1.5, 2.2), 
+                new THREE.MeshStandardMaterial({ color: carColors[i % carColors.length] })
+            );
+            body.castShadow = true;
+            // Cabin
+            const cabin = new THREE.Mesh(
+                new THREE.BoxGeometry(2, 1, 1.8),
+                new THREE.MeshStandardMaterial({ color: 0xeeeeee })
+            );
+            cabin.position.y = 1.2;
+            car.add(body, cabin);
+            
+            car.userData.angle = (i / params.carCount) * Math.PI * 2;
+            car.userData.speed = 0.01 + Math.random() * 0.01;
+            scene.add(car);
+            cars.push(car);
+        }
+    }
+
+    function createBirds() {
+        for (let i = 0; i < params.birdCount; i++) {
+            const bird = new THREE.Group();
+            const wingGeo = new THREE.BoxGeometry(2, 0.1, 0.8);
+            const wingMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+            const leftWing = new THREE.Mesh(wingGeo, wingMat);
+            leftWing.position.x = -1;
+            const rightWing = new THREE.Mesh(wingGeo, wingMat);
+            rightWing.position.x = 1;
+            bird.add(leftWing, rightWing);
+            
+            bird.userData = {
+                angle: Math.random() * Math.PI * 2,
+                radius: 40 + Math.random() * 40,
+                y: 50 + Math.random() * 30,
+                speed: 0.01 + Math.random() * 0.01,
+                leftWing,
+                rightWing
+            };
+            scene.add(bird);
+            birds.push(bird);
+        }
+    }
+
+    function createTrees() {
+        for (let i = 0; i < params.treeCount; i++) {
+            const x = (Math.random() - 0.5) * params.size * 0.9;
+            const z = (Math.random() - 0.5) * params.size * 0.9;
+            const d = Math.sqrt(x*x + z*z);
+            // Tránh đường và hồ
+            if (Math.abs(d - (params.size * 0.35)) < 10 || Math.sqrt(Math.pow(x+20,2)+Math.pow(z+20,2)) < 20) continue;
+
+            const tree = new THREE.Group();
+            const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.6, 4), new THREE.MeshStandardMaterial({color: 0x4a3728}));
+            trunk.position.y = 2;
+            const leaves = new THREE.Mesh(new THREE.ConeGeometry(3, 8, 8), new THREE.MeshStandardMaterial({color: 0x2d5a27}));
+            leaves.position.y = 6;
+            tree.add(trunk, leaves);
+            tree.position.set(x, getHeightAt(x, z), z);
+            scene.add(tree);
+            trees.push(tree);
+        }
+    }
+
+    function createFish() {
+        const fishGeo = new THREE.BoxGeometry(1.5, 0.5, 0.4);
+        const fishMat = new THREE.MeshStandardMaterial({ color: 0xff8800 });
+        for(let i=0; i<params.fishCount; i++) {
+            const f = new THREE.Mesh(fishGeo, fishMat);
+            const angle = Math.random() * Math.PI * 2;
+            const dist = Math.random() * 12;
+            f.userData = {
+                ox: -20 + Math.cos(angle) * dist,
+                oz: -20 + Math.sin(angle) * dist,
+                timer: Math.random() * 20,
+                state: 'swimming'
+            };
+            scene.add(f);
+            fish.push(f);
+        }
+    }
+
+    function updatePhysics() {
+        moveTime += params.moveSpeed;
+
+        // Ô tô chạy trên đường
+        const roadRadius = params.size * 0.35;
+        cars.forEach(car => {
+            car.userData.angle += car.userData.speed * (params.moveSpeed * 10);
+            const x = Math.cos(car.userData.angle) * roadRadius;
+            const z = Math.sin(car.userData.angle) * roadRadius;
+            car.position.set(x, 1.8, z);
+            car.rotation.y = -car.userData.angle + Math.PI / 2;
+        });
+
+        // Chim bay lượn
+        birds.forEach(bird => {
+            bird.userData.angle += bird.userData.speed * (params.moveSpeed * 5);
+            bird.position.x = Math.cos(bird.userData.angle) * bird.userData.radius;
+            bird.position.z = Math.sin(bird.userData.angle) * bird.userData.radius;
+            bird.position.y = bird.userData.y + Math.sin(moveTime) * 2;
+            bird.rotation.y = -bird.userData.angle;
+            // Đập cánh
+            const wingAngle = Math.sin(moveTime * 10) * 0.5;
+            bird.userData.leftWing.rotation.z = wingAngle;
+            bird.userData.rightWing.rotation.z = -wingAngle;
+        });
+
+        // Thác nước (hiệu ứng rung nhẹ)
+        if (waterfallMesh) {
+            waterfallMesh.scale.set(1 + Math.sin(moveTime * 10) * 0.05, 1, 1 + Math.cos(moveTime * 10) * 0.05);
+        }
+        if (splashParticles) {
+            const pos = splashParticles.geometry.attributes.position.array;
+            for(let i=0; i<pos.length/3; i++) {
+                pos[i*3+1] = Math.max(0, Math.sin(moveTime * 20 + i) * 4);
+            }
+            splashParticles.geometry.attributes.position.needsUpdate = true;
+        }
+
+        // Cá nhảy
+        fish.forEach(f => {
+            f.userData.timer -= 0.1 * (params.moveSpeed * 10);
+            if (f.userData.timer <= 0) {
+                const jump = Math.sin(Math.abs(f.userData.timer) * 2);
+                f.position.y = -5 + Math.max(0, jump * 10);
+                f.position.x = f.userData.ox;
+                f.position.z = f.userData.oz;
+                f.rotation.x = -jump * 2;
+                if (f.userData.timer < -Math.PI) f.userData.timer = 10 + Math.random() * 20;
+            } else {
+                f.position.y = -5.5;
+            }
+        });
+    }
+
+    function setupEventListeners() {
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+        document.getElementById('heightScale').addEventListener('input', (e) => {
+            params.heightScale = parseInt(e.target.value);
+            buildWorld();
+        });
+        document.getElementById('carCount').addEventListener('input', (e) => {
+            params.carCount = parseInt(e.target.value);
+            buildWorld();
+        });
+        document.getElementById('treeCount').addEventListener('input', (e) => {
+            params.treeCount = parseInt(e.target.value);
+            buildWorld();
+        });
+        document.getElementById('fishCount').addEventListener('input', (e) => {
+            params.fishCount = parseInt(e.target.value);
+            buildWorld();
+        });
+        document.getElementById('moveSpeed').addEventListener('input', (e) => {
+            params.moveSpeed = parseInt(e.target.value) / 100;
+        });
+        document.getElementById('terrainColor').addEventListener('input', (e) => {
+            params.color = new THREE.Color(e.target.value);
+            if (terrain) terrain.material.color.set(params.color);
+        });
+        document.getElementById('generateBtn').addEventListener('click', () => {
+            simplex = new SimplexNoise();
+            buildWorld();
+        });
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+        controls.update();
+        updatePhysics();
+        renderer.render(scene, camera);
+    }
+
+    window.onload = init;
+</script>
+</body>
+</html>
